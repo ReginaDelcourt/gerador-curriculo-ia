@@ -99,9 +99,9 @@ for chave, valor_padrao in {
 # Função genérica de chamada com retry e fallback entre modelos
 def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=False):
     if rapido:
-        modelos_disponiveis = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        modelos_disponiveis = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
     else:
-        modelos_disponiveis = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        modelos_disponiveis = ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
     
     config_params = {"temperature": temperatura}
     if formato_json:
@@ -420,7 +420,7 @@ with aba_radar:
     st.subheader("🔎 Radar Inteligente de Vagas")
     st.markdown("Busca vagas recentes em plataformas como **Gupy, LinkedIn, Greenhouse e Vagas.com** e ranqueia automaticamente pelo seu Perfil Mestre.")
 
-    col_f1, col_f2 = st.columns([2, 1])
+    col_f1, col_f2, col_f3 = st.columns([2, 1, 1])
     with col_f1:
         cargos_input = st.text_input(
             "Cargos / Palavras-chave (separados por vírgula):",
@@ -428,6 +428,11 @@ with aba_radar:
         )
     with col_f2:
         modelo_trabalho = st.selectbox("Modalidade:", ["Remoto", "Híbrido", "Presencial", "Todos"])
+    with col_f3:
+        localidade_input = st.text_input(
+            "Cidade / Estado (para Híbrido/Presencial):",
+            value="Rio de Janeiro"
+        )
 
     preferencias_extras = st.text_input(
         "Filtros ou preferências extras para a IA priorizar (opcional):",
@@ -443,7 +448,7 @@ with aba_radar:
             lista_cargos = [c.strip() for c in cargos_input.split(",") if c.strip()]
             with st.spinner("Buscando vagas na web e avaliando aderência com IA..."):
                 try:
-                    brutas = buscar_vagas_web(lista_cargos, modelo_trabalho=modelo_trabalho)
+                    brutas = buscar_vagas_web(lista_cargos, modelo_trabalho=modelo_trabalho, localidade=localidade_input)
                     ranqueadas = ranquear_vagas_com_gemini(api_key, perfil_mestre, brutas, preferencias_extras)
                     st.session_state.vagas_encontradas = ranqueadas
                 except Exception as e:

@@ -1,156 +1,292 @@
 import json
 import re
 import time
-import urllib.parse
+from datetime import datetime, timezone
 import urllib.request
 from google import genai
 from google.genai import types
 
-def _get_json(url, timeout=8):
+try:
+    from ddgs import DDGS
+except ImportError:
+    DDGS = None
+
+
+def _requisicao_json(url, timeout=8):
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; RadarVagas/1.0)",
+            "Accept": "application/json",
+        },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="ignore"))
 
-def _buscar_apis_publicas(cargos_chave):
-    """Consulta APIs públicas gratuitas de vagas (Remotive e Arbeitnow)."""
-    vagas = []
-    termos_lower = [c.lower() for c in cargos_chave]
-    palavras_chave = set()
-    for t in termos_lower:
-        palavras_chave.update([p for p in t.split() if len(p) > 2])
 
-    # 1. API Remotive (Vagas Remotas Globais / Tech & Dados)
-    for termo in cargos_chave[:3]:
+def _calcular_dias_aberta(data_iso):
+    """Calcula há quantos dias a vaga foi publicada. Retorna None se inválida ou > 7 dias."""
+    if not data_iso:
+        return None
+    try:
+        # Aceita formatos ISO como '2026-12-05T14:30:00Z' ou '2026-12-05'
+        texto_data = str(data_iso).strip()[:19]
+        if "T" in texto_data:
+            dt = datetime.fromisoformat(texto_data.replace("Z", "")).replace(tzinfo=timezone.utc)
+        else:
+            dt = datetime.strptime(texto_data[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+        agora = datetime.now(timezone.utc)
+        dias = (agora - dt).days
+        if dias < 0:
+            dias = 0
+        if dias > 7:
+            return -1  # Indica que passou dos 7 dias
+        return dias
+    except Exception:
+        return None
+
+
+def _formatar_texto_dias(dias):
+    if dias is None:
+        return "Últimos 7 dias"
+    if dias == 0:
+        return "Publicada hoje"
+    if dias == 1:
+        return "Há 1 dia"
+    return f"Há {dias} dias"
+
+
+def _vaga_parece_encerrada(titulo, descricao):
+    texto = f"{titulo} {descricao}".lower()
+    sinais_encerrada = [
+        "não aceita mais candidaturas",
+        "vaga encerrada",
+        "processo encerrado",
+        "no longer accepting applications",
+        "this job is closed",
+        "job has expired",
+        "vaga expirada",
+    ]
+    return any(sinal in texto for sinal in sinais_encerrada)
+
+
+def _extrair_palavras_chave(cargos_chave):
+    palavras = set()
+    ignorar = {"de", "da", "do", "em", "para", "com", "e", "ou", "a", "o"}
+    for c in cargos_chave:
+        for token in c.lower().split():
+            limpo = re.sub(r"[^a-zà-ú0-9]", "", token)
+            if len(limpo) > 2 and limpo not in ignorar:
+                palavras.add(limpo)
+
+    traducoes = {
+        "dados": "data",
+        "analista": "analyst",
+        "engenheiro": "engineer",
+        "cientista": "scientist",
+        "sustentabilidade": "sustainability",
+        "energia": "energy",
+    }
+    extras = {traducoes[p] for p in palavras if p in traducoes}
+    return palavras.union(extras)
+
+
+def _buscar_ddgs_7dias(cargos_chave, modelo_trabalho, localidade="Rio de Janeiro"):
+    if DDGS is None:
+        return []
+
+    resultados_coletados = []
+    portais = "(site:https://linkedin.com OR site:gupy.io OR site:greenhouse.io OR site:vagas.com.br)"
+    
+    mod = modelo_trabalho if modelo_trabalho and modelo_trabalho != "Todos" else ""
+    # Só exige a cidade na busca se não for exclusivamente Remoto
+    loc = localidade.strip() if (localidade and modelo_trabalho != "Remoto") else ""
+
+    try:
+        with DDGS() as ddgs:
+            for cargo in cargos_chave[:4]:
+                termo = cargo.strip()
+                if not termo:
+                    continue
+                query = f"{termo} {mod} {loc} {portais}".strip()
+                itens = ddgs.text(query, region="br-pt", timelimit="w", max_results=8)
+                for r in itens:
+                    titulo = r.get("title", "").strip()
+                    resumo = r.get("body", "")[:350]
+                    if _vaga_parece_encerrada(titulo, resumo):
+                        continue
+                    resultados_coletados.append({
+                        "titulo": titulo,
+                        "link": r.get("href", "").strip(),
+                        "dias_aberta": "Últimos 7 dias",
+                        "dias_num": 3,
+                        "fonte": f"Portal ({loc or 'Brasil'})",
+                        "descricao_curta": resumo,
+                    })
+                time.sleep(0.4)
+    except Exception:
+        pass
+
+    return resultados_coletados
+
+def _buscar_github_vagas_br_7dias(palavras):
+    """Busca vagas abertas no Brasil nos últimos 7 dias nos repositórios do GitHub."""
+    vagas = []
+    repos = ["datascience-br/vagas", "backend-br/vagas", "frontendbr/vagas"]
+    base_api = "https://github.com" + "/repos/"
+
+    for repo in repos:
         try:
-            q = urllib.parse.quote(termo)
-            data = _get_json(f"https://remotive.com{q}&limit=10")
-            for job in data.get("jobs", []):
-                vagas.append({
-                    "titulo": f"{job.get('title', '')} - {job.get('company_name', '')}",
-                    "link": job.get("url", ""),
-                    "data_publicacao": job.get("publication_date", "")[:10],
-                    "fonte": f"Remotive ({job.get('candidate_required_location', 'Remoto')})",
-                    "descricao_curta": re.sub(r"<[^>]+>", " ", job.get("description", ""))[:350]
-                })
+            url = f"{base_api}{repo}/issues?state=open&sort=created&direction=desc&per_page=25"
+            issues = _requisicao_json(url)
+            for issue in issues:
+                if "pull_request" in issue:
+                    continue
+                dias = _calcular_dias_aberta(issue.get("created_at"))
+                if dias is None or dias < 0:
+                    continue  # Ignora vagas com mais de 7 dias
+
+                titulo = issue.get("title", "")
+                labels = " ".join(lbl.get("name", "") for lbl in issue.get("labels", []))
+                texto = f"{titulo} {labels}".lower()
+                if any(p in texto for p in palavras):
+                    vagas.append({
+                        "titulo": titulo,
+                        "link": issue.get("html_url", ""),
+                        "dias_aberta": _formatar_texto_dias(dias),
+                        "dias_num": dias,
+                        "fonte": f"GitHub ({repo})",
+                        "descricao_curta": (issue.get("body") or "")[:350],
+                    })
         except Exception:
             continue
+    return vagas
 
-    # 2. API Arbeitnow (Vagas Tech / Dados / Europa & Remoto)
+
+def _buscar_remotive_e_arbeitnow_7dias(palavras):
+    """Consulta APIs públicas filtrando apenas vagas publicadas nos últimos 7 dias."""
+    vagas = []
+
+    # Remotive
     try:
-        data = _get_json("https://arbeitnow.com")
-        for job in data.get("data", [])[:60]:
-            titulo_job = job.get("title", "")
-            tags = " ".join(job.get("tags", []))
-            texto_busca = f"{titulo_job} {tags}".lower()
-            if any(p in texto_busca for p in palavras_chave):
+        url_remotive = "https://remotive.com" + "/api/remote-jobs?limit=50"
+        data = _requisicao_json(url_remotive)
+        for job in data.get("jobs", []):
+            dias = _calcular_dias_aberta(job.get("publication_date"))
+            if dias is None or dias < 0:
+                continue
+            titulo = job.get("title", "")
+            if any(p in titulo.lower() for p in palavras):
                 vagas.append({
-                    "titulo": f"{titulo_job} - {job.get('company_name', '')}",
+                    "titulo": f"{titulo} - {job.get('company_name', '')}",
                     "link": job.get("url", ""),
-                    "data_publicacao": "Recente",
+                    "dias_aberta": _formatar_texto_dias(dias),
+                    "dias_num": dias,
+                    "fonte": f"Remotive ({job.get('candidate_required_location', 'Remoto')})",
+                    "descricao_curta": re.sub(r"<[^>]+>", " ", job.get("description", ""))[:350],
+                })
+    except Exception:
+        pass
+
+    # Arbeitnow (usa timestamp Unix em created_at)
+    try:
+        url_arbeit = "https://arbeitnow.com" + "/api/job-board-api"
+        data = _requisicao_json(url_arbeit)
+        agora_ts = datetime.now(timezone.utc).timestamp()
+        for job in data.get("data", [])[:80]:
+            created_ts = job.get("created_at")
+            if isinstance(created_ts, (int, float)):
+                dias = int((agora_ts - created_ts) // 86400)
+                if dias > 7:
+                    continue
+                dias = max(0, dias)
+            else:
+                continue
+
+            titulo = job.get("title", "")
+            tags = " ".join(job.get("tags", []))
+            if any(p in f"{titulo} {tags}".lower() for p in palavras):
+                vagas.append({
+                    "titulo": f"{titulo} - {job.get('company_name', '')}",
+                    "link": job.get("url", ""),
+                    "dias_aberta": _formatar_texto_dias(dias),
+                    "dias_num": dias,
                     "fonte": f"Arbeitnow ({job.get('location', 'Remoto')})",
-                    "descricao_curta": re.sub(r"<[^>]+>", " ", job.get("description", ""))[:350]
+                    "descricao_curta": re.sub(r"<[^>]+>", " ", job.get("description", ""))[:350],
                 })
     except Exception:
         pass
 
     return vagas
 
-def _buscar_portais_brasil(cargos_chave, modelo_trabalho):
-    """Busca vagas indexadas no Brasil (Gupy, LinkedIn, Greenhouse, Vagas.com) via DuckDuckGo Lite."""
-    vagas = []
-    filtro_mod = modelo_trabalho if modelo_trabalho and modelo_trabalho != "Todos" else ""
 
-    for cargo in cargos_chave[:4]:
-        query = f'{cargo} {filtro_mod} (site:gupy.io OR site:https://linkedin.com OR site:vagas.com.br OR site:greenhouse.io)'
-        data = urllib.parse.urlencode({"q": query}).encode("utf-8")
-        req = urllib.request.Request(
-            "https://duckduckgo.com",
-            data=data,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Content-Type": "application/x-www-form-urlencoded"
-            }
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                html = resp.read().decode("utf-8", errors="ignore")
+def buscar_vagas_web(cargos_chave, modelo_trabalho="Remoto", localidade="Rio de Janeiro", limite_por_busca=10):
+    palavras = _extrair_palavras_chave(cargos_chave)
+    if not palavras:
+        palavras = {"data", "dados", "analytics", "python", "sql", "bi"}
 
-            # Extrai links e títulos dos resultados do DuckDuckGo Lite
-            links = re.findall(r'<a[^>]+class="result-link"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html, re.S)
-            snippets = re.findall(r'<td[^>]+class="result-snippet"[^>]*>(.*?)</td>', html, re.S)
-
-            for idx, (href, raw_title) in enumerate(links[:8]):
-                titulo_limpo = re.sub(r"<[^>]+>", "", raw_title).strip()
-                snippet_limpo = re.sub(r"<[^>]+>", "", snippets[idx]).strip() if idx < len(snippets) else ""
-
-                # Limpa redirecionamento do DuckDuckGo se houver
-                if "uddg=" in href:
-                    parsed = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
-                    href = parsed.get("uddg", [href])[0]
-
-                if href.startswith("http") and titulo_limpo:
-                    vagas.append({
-                        "titulo": titulo_limpo,
-                        "link": href,
-                        "data_publicacao": "Ativa na web",
-                        "fonte": "Portal Brasil / Web",
-                        "descricao_curta": snippet_limpo[:350]
-                    })
-            time.sleep(0.5)
-        except Exception:
-            continue
-
-    return vagas
-
-def buscar_vagas_web(cargos_chave, modelo_trabalho="Remoto", limite_por_busca=12):
-    """Combina vagas do Brasil (Gupy, LinkedIn, Vagas) e vagas internacionais remotas."""
-    todas = []
+    brutas = []
     links_vistos = set()
 
-    resultados_br = _buscar_portais_brasil(cargos_chave, modelo_trabalho)
-    resultados_global = _buscar_apis_publicas(cargos_chave) if modelo_trabalho in ["Remoto", "Todos"] else []
+    brutas.extend(_buscar_ddgs_7dias(cargos_chave, modelo_trabalho, localidade))
+    
+    vagas_gh = _buscar_github_vagas_br_7dias(palavras)
+    if modelo_trabalho in ["Presencial", "Híbrido"] and localidade.strip():
+        loc_lower = localidade.strip().lower()
+        # Mantém vagas do GitHub que mencionem a cidade (ex: Rio de Janeiro / RJ) ou remoto
+        vagas_gh = [
+            v for v in vagas_gh
+            if loc_lower in f"{v['titulo']} {v['descricao_curta']}".lower()
+            or ("rj" in f"{v['titulo']}".lower() and "rio" in loc_lower)
+        ]
+    brutas.extend(vagas_gh)
 
-    for item in resultados_br + resultados_global:
+    if modelo_trabalho in ["Remoto", "Todos"]:
+        brutas.extend(_buscar_remotive_e_arbeitnow_7dias(palavras))
+
+    brutas.sort(key=lambda x: x.get("dias_num", 7))
+
+    unicas = []
+    for item in brutas:
         link = item.get("link", "")
         if link and link not in links_vistos:
             links_vistos.add(link)
-            todas.append(item)
+            unicas.append(item)
 
-    return todas[:35]
+    return unicas[:35]
 
 def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias_extras=""):
-    """Usa o Gemini para filtrar, classificar e ranquear as vagas encontradas de acordo com o Perfil Mestre."""
+    """Ranqueia as vagas dos últimos 7 dias preservando há quantos dias estão abertas."""
     if not vagas_brutas:
         return []
 
     client = genai.Client(api_key=api_key)
-    modelos = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    modelos = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
 
     prompt = f"""
     Você é um headhunter técnico especializado em Dados, Analytics, Engenharia e Sustentabilidade (ESG).
-    Analise a lista de VAGAS ENCONTRADAS abaixo e compare cada uma com o PERFIL MESTRE do candidato.
+    Analise a lista de VAGAS RECENTES (últimos 7 dias) abaixo e compare cada uma com o PERFIL MESTRE do candidato.
 
     Preferências adicionais do candidato: {preferencias_extras or "Nenhuma especificada."}
 
     Tarefas:
-    1. Descarte apenas links que claramente NÃO sejam vagas de emprego (ex: páginas de login genéricas, artigos de blog).
-    2. Para cada vaga válida, calcule um índice de aderência (score de 0 a 100) baseado no título, descrição/snippet e aderência ao PERFIL MESTRE.
-    3. Extraia o nome limpo do cargo e da empresa/fonte.
-    4. Escreva uma justificativa curta (1 frase) explicando por que a vaga combina com o perfil.
-    5. Retorne as vagas ordenadas do maior score para o menor score (máximo 15 melhores).
+    1. Descarte links que NÃO sejam vagas de emprego ou que indiquem vaga encerrada/expirada.
+    2. Para cada vaga válida, calcule um índice de aderência (score de 0 a 100) baseado no PERFIL MESTRE.
+    3. Extraia o nome limpo do cargo e o nome da empresa/fonte.
+    4. Preserve exatamente o campo "dias_aberta" recebido na entrada.
+    5. Escreva uma justificativa objetiva (1 frase) conectando a vaga ao perfil.
+    6. Retorne até 15 vagas ordenadas do maior score para o menor score.
 
     Retorne APENAS um JSON válido com esta estrutura exata:
     {{
       "vagas_ranqueadas": [
         {{
           "cargo": "Nome limpo da vaga",
-          "empresa": "Nome da empresa ou plataforma",
+          "empresa": "Nome da empresa",
           "score": 88,
+          "dias_aberta": "Há 2 dias",
           "motivo_match": "Resumo de 1 linha conectando a vaga ao perfil.",
-          "data_publicacao": "Data ou status informado",
           "link": "URL exata da vaga"
         }}
       ]
@@ -158,7 +294,7 @@ def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias
 
     ---
     PERFIL MESTRE:
-    {perfil_mestre[:6000]}
+    {perfil_mestre[:6500]}
 
     ---
     VAGAS ENCONTRADAS:
@@ -174,8 +310,8 @@ def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         temperature=0.2,
-                        response_mime_type="application/json"
-                    )
+                        response_mime_type="application/json",
+                    ),
                 )
                 resultado = json.loads(response.text)
                 return resultado.get("vagas_ranqueadas", [])
@@ -184,8 +320,6 @@ def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias
                 if any(cod in ultimo_erro for cod in ["503", "UNAVAILABLE", "429"]):
                     time.sleep(1.5)
                     continue
-                else:
-                    break
+                break
 
     raise RuntimeError(f"Erro ao ranquear vagas com Gemini: {ultimo_erro}")
-

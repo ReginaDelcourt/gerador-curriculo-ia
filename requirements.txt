@@ -1,3 +1,5 @@
 streamlit
 google-genai
 fpdf2
+python-dotenv
+ddgs
