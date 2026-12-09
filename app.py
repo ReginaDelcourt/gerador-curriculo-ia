@@ -28,30 +28,41 @@ def carregar_perfil_local():
 with st.sidebar:
     st.header("⚙️ Configuração")
     
-    # Verifica se existe senha de admin configurada nos Secrets do Streamlit Cloud
-    senha_admin_secret = st.secrets.get("ADMIN_PASSWORD", "") if hasattr(st, "secrets") else ""
-    senha_digitada = ""
+    # Detecta se está rodando dentro do seu GitHub Codespaces
+    no_codespaces = os.environ.get("CODESPACES") == "true"
     
-    if senha_admin_secret:
-        senha_digitada = st.text_input("🔐 Modo Proprietário (opcional):", type="password", placeholder="Senha pessoal...")
+    # Verifica se existe senha de admin configurada nos Secrets do Streamlit Cloud
+    senha_admin_secret = ""
+    try:
+        senha_admin_secret = st.secrets.get("ADMIN_PASSWORD", "")
+    except Exception:
+        pass
 
-    # Se digitou a senha certa no Streamlit Cloud OU está no Codespaces local
-    modo_proprietario = (senha_admin_secret and senha_digitada == senha_admin_secret)
-    chave_ambiente = os.environ.get("GEMINI_API_KEY", "")
+    senha_digitada = ""
+    if senha_admin_secret and not no_codespaces:
+        senha_digitada = st.text_input(
+            "🔐 Modo Proprietário (opcional):", 
+            type="password", 
+            placeholder="Digite sua senha pessoal..."
+        )
 
-    if modo_proprietario:
-        st.success("✅ Modo Proprietário ativado! Usando sua chave e perfil salvos nos Secrets.")
+    modo_proprietario = bool(senha_admin_secret and senha_digitada == senha_admin_secret)
+
+    if no_codespaces:
+        st.success("🔑 Ambiente Codespaces: chave e perfil carregados automaticamente.")
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+        texto_padrao, _ = carregar_perfil_local()
+    elif modo_proprietario:
+        st.success("✅ Modo Proprietário ativado! Usando sua chave e perfil salvos.")
         api_key = st.secrets.get("GEMINI_API_KEY", "")
         texto_padrao = st.secrets.get("PERFIL_MESTRE", "")
-    elif chave_ambiente:
-        st.success("🔑 Chave API e perfil carregados do Codespaces local.")
-        api_key = chave_ambiente
-        texto_padrao, _ = carregar_perfil_local()
     else:
+        # Visitante no Streamlit Cloud: vê apenas o campo para colar a própria chave
         api_key = st.text_input(
             "Sua chave da API do Google Gemini:",
             type="password",
-            placeholder="Cole sua GEMINI_API_KEY aqui..."
+            placeholder="Cole sua GEMINI_API_KEY aqui...",
+            help="Sua chave não é armazenada; ela é usada apenas durante esta sessão."
         )
         st.caption("Crie sua chave gratuita no [Google AI Studio](https://google.com).")
         texto_padrao, _ = carregar_perfil_local()
@@ -68,7 +79,6 @@ with st.sidebar:
         value=texto_padrao,
         height=280
     )
-
 
 # Inicializa estados da sessão
 for chave, valor_padrao in {
