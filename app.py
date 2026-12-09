@@ -5,6 +5,7 @@ import streamlit as st
 from google import genai
 from google.genai import types
 from gerador_pdf import criar_pdf_curriculo
+from buscador_vagas import buscar_vagas_web, ranquear_vagas_com_gemini
 
 try:
     from dotenv import load_dotenv
@@ -12,10 +13,10 @@ try:
 except ImportError:
     pass
 
-st.set_page_config(page_title="Gerador de Currículo IA", page_icon="📄", layout="wide")
+st.set_page_config(page_title="Gerador de Currículo & Radar IA", page_icon="📄", layout="wide")
 
-st.title("📄 Gerador de Currículo Personalizado com IA")
-st.markdown("Cole a descrição da vaga abaixo para avaliar sua **aderência**, gerar o currículo em **PDF** e criar textos de candidatura.")
+st.title("📄 Gerador de Currículo & Radar de Vagas com IA")
+st.markdown("Avalie sua **aderência**, gere currículos em **PDF** otimizados para ATS e descubra novas vagas alinhadas ao seu perfil.")
 
 def carregar_perfil_local():
     for caminho in ["perfil_mestre.md", "perfil_mestre_exemplo.md"]:
@@ -57,7 +58,6 @@ with st.sidebar:
         api_key = st.secrets.get("GEMINI_API_KEY", "")
         texto_padrao = st.secrets.get("PERFIL_MESTRE", "")
     else:
-        # Visitante no Streamlit Cloud: vê apenas o campo para colar a própria chave
         api_key = st.text_input(
             "Sua chave da API do Google Gemini:",
             type="password",
@@ -65,7 +65,9 @@ with st.sidebar:
             help="Sua chave não é armazenada; ela é usada apenas durante esta sessão."
         )
         st.caption("Crie sua chave gratuita no [Google AI Studio](https://google.com).")
-        texto_padrao, _ = carregar_perfil_local()
+        texto_padrao, arquivo_origem = carregar_perfil_local()
+        if arquivo_origem == "perfil_mestre_exemplo.md":
+            st.info("ℹ️ Perfil de exemplo carregado. Cole seus dados abaixo ou envie um arquivo `.md`/`.txt`.")
 
     st.divider()
     st.subheader("👤 Perfil Base")
@@ -77,7 +79,8 @@ with st.sidebar:
     perfil_mestre = st.text_area(
         "Conteúdo do Perfil Mestre:",
         value=texto_padrao,
-        height=280
+        height=280,
+        help="Base de dados completa da sua trajetória usada pela IA."
     )
 
 # Inicializa estados da sessão
@@ -87,14 +90,14 @@ for chave, valor_padrao in {
     "idioma_gerado": "Português",
     "vaga_salva": "",
     "mensagem_recrutador": None,
-    "texto_sobre_voce": None
+    "texto_sobre_voce": None,
+    "vagas_encontradas": None
 }.items():
     if chave not in st.session_state:
         st.session_state[chave] = valor_padrao
 
 # Função genérica de chamada com retry e fallback entre modelos
 def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=False):
-    # Para textos curtos (mensagem e 'sobre você'), prioriza o modelo lite que responde em ~2 segundos
     if rapido:
         modelos_disponiveis = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     else:
@@ -108,7 +111,7 @@ def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=F
 
     ultimo_erro = ""
     for modelo in modelos_disponiveis:
-        for tentativa in range(2):
+        for _ in range(2):
             try:
                 response = client.models.generate_content(
                     model=modelo,
@@ -121,7 +124,7 @@ def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=F
             except Exception as e:
                 ultimo_erro = str(e)
                 if any(cod in ultimo_erro for cod in ["503", "UNAVAILABLE", "429"]):
-                    time.sleep(1)
+                    time.sleep(1.2)
                     continue
                 else:
                     break
@@ -136,11 +139,11 @@ def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
     Avalie o índice de aderência (0 a 100) entre o PERFIL MESTRE e a VAGA ALVO (Requisitos/Stack 50%, Experiência/Projetos 30%, Negócio/Senioridade 20%).
 
     TAREFA 2 (Currículo Personalizado):
-    Crie o currículo otimizado para a VAGA ALVO no idioma {idioma}, sem inventar dados, priorizando experiências e projetos aderentes.
+    Crie o currículo otimizado para a VAGA ALVO no idioma {idioma}, sem inventar dados.
 
     REGRAS RÍGIDAS:
-    1. NÃO INVENTE experiências, empresas, datas, ferramentas ou métricas que não estejam no Perfil Mestre.
-    2. NÃO OMITA experiências profissionais intermediárias para evitar lacunas cronológicas: mantenha todas as experiências relevantes e intermediárias em ordem cronológica reversa. Para experiências muito aderentes à vaga, inclua 3 a 4 destaques detalhados; para experiências intermediárias menos aderentes (ex: gestão educacional, consultorias antigas), inclua apenas 1 destaque resumido de 1 linha. Estágios antigos podem ser omitidos.
+    1. NÃO INVENTE experiências, empresas, datas, ferramentas ou métricas que não estejam no PERFIL MESTRE.
+    2. NÃO OMITA experiências profissionais intermediárias para evitar lacunas cronológicas: mantenha todas as experiências relevantes e intermediárias em ordem cronológica reversa. Para experiências muito aderentes à vaga, inclua 3 a 4 destaques detalhados; para experiências intermediárias menos aderentes, inclua apenas 1 destaque resumido de 1 linha. Estágios antigos podem ser omitidos.
     3. Incorpore palavras-chave da vaga naturalmente no resumo e nos tópicos.
     4. Escreva todo o conteúdo no idioma: {idioma}.
 
@@ -196,7 +199,7 @@ def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
     VAGA ALVO:
     {vaga}
     """
-    return executar_gemini(client, prompt, formato_json=True, temperatura=0.2)
+    return executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=False)
 
 def gerar_mensagem_recrutador(client, perfil, vaga, idioma):
     prompt = f"""
@@ -229,7 +232,7 @@ def gerar_sobre_voce(client, perfil, vaga, idioma):
     - Idioma: {idioma}.
     - LIMITE MÁXIMO ABSOLUTO: 1400 caracteres (com espaços). Nunca ultrapasse 1500 caracteres.
     - Escreva em primeira pessoa ("Eu..."), de forma envolvente, clara e profissional.
-    - Conecte sua trajetória, transição/evolução para dados e projetos práticos diretamente aos requisitos da VAGA ALVO, sem inventar informações que não estejam no PERFIL MESTRE.
+    - Conecte sua trajetória, evolução para dados e projetos práticos diretamente aos requisitos da VAGA ALVO, sem inventar informações que não estejam no PERFIL MESTRE.
     - Retorne apenas o texto pronto para colar no formulário, sem títulos ou comentários extras.
 
     ---
@@ -242,169 +245,226 @@ def gerar_sobre_voce(client, perfil, vaga, idioma):
     """
     return executar_gemini(client, prompt, formato_json=False, temperatura=0.35, rapido=True)
 
-# Layout em duas colunas
-col1, col2 = st.columns([1, 1])
+# --- ABAS PRINCIPAIS ---
+aba_curriculo, aba_radar = st.tabs([
+    "📄 1. Gerar Currículo & Candidatura",
+    "🔎 2. Radar de Vagas Aderentes"
+])
 
-with col1:
-    st.subheader("1. Descrição da Vaga")
-    descricao_vaga = st.text_area(
-        "Cole aqui os requisitos, responsabilidades e descrição completa da vaga:",
-        height=350,
-        placeholder="Ex: Buscamos Analista de Dados Pleno com experiência em SQL, Python, Power BI..."
-    )
-    
-    idioma_saida = st.selectbox("Idioma de saída:", ["Português", "Inglês"])
-    
-    analisar_btn = st.button("🔍 Analisar Aderência e Gerar", type="primary", use_container_width=True)
+# ==============================================================================
+# ABA 1: GERADOR DE CURRÍCULO E MATERIAIS DE CANDIDATURA
+# ==============================================================================
+with aba_curriculo:
+    col1, col2 = st.columns([1, 1])
 
-with col2:
-    st.subheader("2. Diagnóstico e Materiais da Candidatura")
-    
-    if analisar_btn:
-        if not api_key:
-            st.error("Por favor, informe sua chave da API do Gemini.")
-        elif not perfil_mestre:
-            st.error("Arquivo `perfil_mestre.md` não encontrado na raiz do projeto.")
-        elif not descricao_vaga.strip():
-            st.warning("Cole a descrição da vaga antes de analisar.")
-        else:
-            st.session_state.resultado_completo = None
-            st.session_state.exibir_curriculo = False
-            st.session_state.mensagem_recrutador = None
-            st.session_state.texto_sobre_voce = None
-            st.session_state.idioma_gerado = idioma_saida
-            st.session_state.vaga_salva = descricao_vaga
-            
-            client = genai.Client(api_key=api_key)
-            
-            with st.spinner("Analisando aderência e preparando currículo..."):
-                try:
-                    resultado, modelo_usado = analisar_e_gerar_tudo(client, perfil_mestre, descricao_vaga, idioma_saida)
-                    st.session_state.resultado_completo = resultado
-                    score = resultado.get("analise", {}).get("score", 0)
-                    
-                    if score > 75:
-                        st.session_state.exibir_curriculo = True
-                        st.toast(f"Concluído com {modelo_usado}!", icon="✅")
-                except Exception as e:
-                    st.error(f"Erro ao processar: {e}")
-
-    # Exibe o diagnóstico e controla a regra dos 75%
-    if st.session_state.resultado_completo:
-        analise = st.session_state.resultado_completo.get("analise", {})
-        dados = st.session_state.resultado_completo.get("curriculo", {})
-        score = analise.get("score", 0)
-        
-        st.metric(
-            label="Índice de Aderência à Vaga",
-            value=f"{score}%",
-            delta="Alta aderência (> 75%)" if score > 75 else "Abaixo do corte (<= 75%)",
-            delta_color="normal" if score > 75 else "inverse"
+    with col1:
+        st.subheader("1. Descrição da Vaga")
+        descricao_vaga = st.text_area(
+            "Cole aqui os requisitos, responsabilidades e descrição completa da vaga:",
+            height=350,
+            placeholder="Ex: Buscamos Analista de Dados Pleno/Sênior com experiência em SQL, Python, Power BI..."
         )
-        st.progress(min(max(int(score), 0), 100) / 100)
-        st.info(analise.get("justificativa", ""))
-        
-        with st.expander("Ver pontos fortes e lacunas identificadas", expanded=(score <= 75)):
-            st.markdown("**✅ Pontos Fortes:**")
-            for pf in analise.get("pontos_fortes", []):
-                st.markdown(f"- {pf}")
-            st.markdown("**⚠️ Lacunas / Pontos de Atenção:**")
-            for lac in analise.get("lacunas", []):
-                st.markdown(f"- {lac}")
 
-        # Regra: se <= 75% e ainda não confirmou, pergunta antes de mostrar/baixar
-        if score <= 75 and not st.session_state.exibir_curriculo:
-            st.warning(f"⚠️ A aderência calculada foi de **{score}%** (igual ou inferior a 75%). Gostaria de gerar o currículo mesmo assim?")
-            
-            col_sim, col_nao = st.columns(2)
-        # Regra: se <= 75% e ainda não confirmou, pergunta antes de mostrar/baixar
-        if score <= 75 and not st.session_state.exibir_curriculo:
-            st.warning(f"⚠️ A aderência calculada foi de **{score}%** (igual ou inferior a 75%). Gostaria de gerar o currículo mesmo assim?")
-            
-            col_sim, col_nao = st.columns(2)
-            with col_sim:
-                if st.button("✅ Sim, gerar mesmo assim", type="primary", use_container_width=True):
-                    st.session_state.exibir_curriculo = True
-                    st.rerun()
-            with col_nao:
-                if st.button("❌ Não gerar", use_container_width=True):
-                    st.session_state.resultado_completo = None
-                    st.session_state.exibir_curriculo = False
-                    st.rerun()
+        idioma_saida = st.selectbox("Idioma de saída:", ["Português", "Inglês"])
 
-        # Exibe o currículo, download e botões extras se aprovado (>75%) ou confirmado
-        if st.session_state.exibir_curriculo and dados:
-            st.divider()
-            pdf_bytes = criar_pdf_curriculo(dados, st.session_state.idioma_gerado)
-            nome_arquivo = f"Curriculo_{dados.get('cabecalho', {}).get('nome', 'Candidato').replace(' ', '_')}.pdf"
-            
-            st.download_button(
-                label="📥 Baixar Currículo em PDF",
-                data=pdf_bytes,
-                file_name=nome_arquivo,
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True
+        analisar_btn = st.button("🔍 Analisar Aderência e Gerar", type="primary", use_container_width=True)
+
+    with col2:
+        st.subheader("2. Diagnóstico e Materiais da Candidatura")
+
+        if analisar_btn:
+            if not api_key:
+                st.error("Por favor, informe sua chave da API do Gemini na barra lateral.")
+            elif not perfil_mestre.strip():
+                st.error("Por favor, carregue ou cole seu Perfil Mestre na barra lateral.")
+            elif not descricao_vaga.strip():
+                st.warning("Cole a descrição da vaga antes de analisar.")
+            else:
+                st.session_state.resultado_completo = None
+                st.session_state.exibir_curriculo = False
+                st.session_state.mensagem_recrutador = None
+                st.session_state.texto_sobre_voce = None
+                st.session_state.idioma_gerado = idioma_saida
+                st.session_state.vaga_salva = descricao_vaga
+
+                client = genai.Client(api_key=api_key)
+
+                with st.spinner("Analisando aderência e preparando currículo..."):
+                    try:
+                        resultado, modelo_usado = analisar_e_gerar_tudo(client, perfil_mestre, descricao_vaga, idioma_saida)
+                        st.session_state.resultado_completo = resultado
+                        score = resultado.get("analise", {}).get("score", 0)
+
+                        if score > 75:
+                            st.session_state.exibir_curriculo = True
+                            st.toast(f"Concluído com {modelo_usado}!", icon="✅")
+                    except Exception as e:
+                        st.error(f"Erro ao processar: {e}")
+
+        # Exibe o diagnóstico e controla a regra dos 75%
+        if st.session_state.resultado_completo:
+            analise = st.session_state.resultado_completo.get("analise", {})
+            dados = st.session_state.resultado_completo.get("curriculo", {})
+            score = analise.get("score", 0)
+
+            st.metric(
+                label="Índice de Aderência à Vaga",
+                value=f"{score}%",
+                delta="Alta aderência (> 75%)" if score > 75 else "Abaixo do corte (<= 75%)",
+                delta_color="normal" if score > 75 else "inverse"
             )
-            
-            # --- NOVOS BOTÕES DE TEXTOS COMPLEMENTARES ---
-            st.markdown("#### ✨ Materiais Complementares")
-            col_msg, col_sobre = st.columns(2)
-            
-            with col_msg:
-                if st.button("✉️ Gerar mensagem para recrutador?", use_container_width=True):
-                    client = genai.Client(api_key=api_key)
-                    with st.spinner("Escrevendo mensagem/e-mail..."):
-                        try:
-                            msg_texto, _ = gerar_mensagem_recrutador(
-                                client, perfil_mestre, st.session_state.vaga_salva, st.session_state.idioma_gerado
-                            )
-                            st.session_state.mensagem_recrutador = msg_texto
-                        except Exception as e:
-                            st.error(f"Erro ao gerar mensagem: {e}")
+            st.progress(min(max(int(score), 0), 100) / 100)
+            st.info(analise.get("justificativa", ""))
 
-            with col_sobre:
-                if st.button("📝 Gerar texto 'Sobre você' (até 1500 carac.)?", use_container_width=True):
-                    client = genai.Client(api_key=api_key)
-                    with st.spinner("Escrevendo apresentação..."):
-                        try:
-                            sobre_texto, _ = gerar_sobre_voce(
-                                client, perfil_mestre, st.session_state.vaga_salva, st.session_state.idioma_gerado
-                            )
-                            st.session_state.texto_sobre_voce = sobre_texto[:1500]
-                        except Exception as e:
-                            st.error(f"Erro ao gerar texto: {e}")
+            with st.expander("Ver pontos fortes e lacunas identificadas", expanded=(score <= 75)):
+                st.markdown("**✅ Pontos Fortes:**")
+                for pf in analise.get("pontos_fortes", []):
+                    st.markdown(f"- {pf}")
+                st.markdown("**⚠️ Lacunas / Pontos de Atenção:**")
+                for lac in analise.get("lacunas", []):
+                    st.markdown(f"- {lac}")
 
-            # Exibe a Mensagem para Recrutador, se gerada
-            if st.session_state.mensagem_recrutador:
-                st.markdown("**✉️ Mensagem / E-mail para Recrutador (clique no ícone à direita para copiar):**")
-                st.code(st.session_state.mensagem_recrutador, language=None)
+            # Regra: se <= 75% e ainda não confirmou, pergunta antes de mostrar/baixar
+            if score <= 75 and not st.session_state.exibir_curriculo:
+                st.warning(f"⚠️ A aderência calculada foi de **{score}%** (igual ou inferior a 75%). Gostaria de gerar o currículo mesmo assim?")
 
-            # Exibe o Texto "Sobre Você", se gerado
-            if st.session_state.texto_sobre_voce:
-                qtd_chars = len(st.session_state.texto_sobre_voce)
-                st.markdown(f"**📝 Resposta: 'A empresa quer saber mais sobre você' ({qtd_chars}/1500 caracteres):**")
-                st.code(st.session_state.texto_sobre_voce, language=None)
-            
-            st.divider()
-            
-            # Pré-visualização limpa do currículo na tela
-            cab = dados.get("cabecalho", {})
-            st.markdown(f"### {cab.get('nome', '')}")
-            st.caption(f"**{cab.get('titulo_alvo', '')}** | {cab.get('contato', '')}")
-            st.write(dados.get("resumo", ""))
-            
-            st.markdown("**Habilidades Técnicas**")
-            for h in dados.get("habilidades", []):
-                st.markdown(f"- **{h.get('categoria')}:** {h.get('itens')}")
-                
-            st.markdown("**Experiência Profissional**")
-            for exp in dados.get("experiencias", []):
-                st.markdown(f"**{exp.get('cargo')}** | {exp.get('empresa')} *({exp.get('periodo')})*")
-                for d in exp.get("destaques", []):
-                    st.markdown(f"  - {d}")
-                    
-            if dados.get("projetos"):
-                st.markdown("**Projetos Relevantes**")
-                for proj in dados.get("projetos", []):
-                    st.markdown(f"- **{proj.get('nome')}:** {proj.get('descricao')}")
+                col_sim, col_nao = st.columns(2)
+                with col_sim:
+                    if st.button("✅ Sim, gerar mesmo assim", type="primary", use_container_width=True):
+                        st.session_state.exibir_curriculo = True
+                        st.rerun()
+                with col_nao:
+                    if st.button("❌ Não gerar", use_container_width=True):
+                        st.session_state.resultado_completo = None
+                        st.session_state.exibir_curriculo = False
+                        st.rerun()
+
+            # Exibe o currículo, download e botões extras se aprovado (>75%) ou confirmado
+            if st.session_state.exibir_curriculo and dados:
+                st.divider()
+                pdf_bytes = criar_pdf_curriculo(dados, st.session_state.idioma_gerado)
+                nome_arquivo = f"Curriculo_{dados.get('cabecalho', {}).get('nome', 'Candidato').replace(' ', '_')}.pdf"
+
+                st.download_button(
+                    label="📥 Baixar Currículo em PDF",
+                    data=pdf_bytes,
+                    file_name=nome_arquivo,
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True
+                )
+
+                st.markdown("#### ✨ Materiais Complementares")
+                col_msg, col_sobre = st.columns(2)
+
+                with col_msg:
+                    if st.button("✉️ Gerar mensagem para recrutador?", use_container_width=True):
+                        client = genai.Client(api_key=api_key)
+                        with st.spinner("Escrevendo mensagem/e-mail..."):
+                            try:
+                                msg_texto, _ = gerar_mensagem_recrutador(
+                                    client, perfil_mestre, st.session_state.vaga_salva, st.session_state.idioma_gerado
+                                )
+                                st.session_state.mensagem_recrutador = msg_texto
+                            except Exception as e:
+                                st.error(f"Erro ao gerar mensagem: {e}")
+
+                with col_sobre:
+                    if st.button("📝 Gerar texto 'Sobre você' (até 1500 carac.)?", use_container_width=True):
+                        client = genai.Client(api_key=api_key)
+                        with st.spinner("Escrevendo apresentação..."):
+                            try:
+                                sobre_texto, _ = gerar_sobre_voce(
+                                    client, perfil_mestre, st.session_state.vaga_salva, st.session_state.idioma_gerado
+                                )
+                                st.session_state.texto_sobre_voce = sobre_texto[:1500]
+                            except Exception as e:
+                                st.error(f"Erro ao gerar texto: {e}")
+
+                if st.session_state.mensagem_recrutador:
+                    st.markdown("**✉️ Mensagem / E-mail para Recrutador (clique no ícone à direita para copiar):**")
+                    st.code(st.session_state.mensagem_recrutador, language=None)
+
+                if st.session_state.texto_sobre_voce:
+                    qtd_chars = len(st.session_state.texto_sobre_voce)
+                    st.markdown(f"**📝 Resposta: 'A empresa quer saber mais sobre você' ({qtd_chars}/1500 caracteres):**")
+                    st.code(st.session_state.texto_sobre_voce, language=None)
+
+                st.divider()
+
+                # Pré-visualização limpa do currículo na tela
+                cab = dados.get("cabecalho", {})
+                st.markdown(f"### {cab.get('nome', '')}")
+                st.caption(f"**{cab.get('titulo_alvo', '')}** | {cab.get('contato', '')}")
+                st.write(dados.get("resumo", ""))
+
+                st.markdown("**Habilidades Técnicas**")
+                for h in dados.get("habilidades", []):
+                    st.markdown(f"- **{h.get('categoria')}:** {h.get('itens')}")
+
+                st.markdown("**Experiência Profissional**")
+                for exp in dados.get("experiencias", []):
+                    st.markdown(f"**{exp.get('cargo')}** | {exp.get('empresa')} *({exp.get('periodo')})*")
+                    for d in exp.get("destaques", []):
+                        st.markdown(f"  - {d}")
+
+                if dados.get("projetos"):
+                    st.markdown("**Projetos Relevantes**")
+                    for proj in dados.get("projetos", []):
+                        st.markdown(f"- **{proj.get('nome')}:** {proj.get('descricao')}")
+
+# ==============================================================================
+# ABA 2: RADAR INTELIGENTE DE VAGAS
+# ==============================================================================
+with aba_radar:
+    st.subheader("🔎 Radar Inteligente de Vagas")
+    st.markdown("Busca vagas recentes em plataformas como **Gupy, LinkedIn, Greenhouse e Vagas.com** e ranqueia automaticamente pelo seu Perfil Mestre.")
+
+    col_f1, col_f2 = st.columns([2, 1])
+    with col_f1:
+        cargos_input = st.text_input(
+            "Cargos / Palavras-chave (separados por vírgula):",
+            value="Analista de Dados, Engenheiro de Dados, Especialista ESG Dados, Analytics"
+        )
+    with col_f2:
+        modelo_trabalho = st.selectbox("Modalidade:", ["Remoto", "Híbrido", "Presencial", "Todos"])
+
+    preferencias_extras = st.text_input(
+        "Filtros ou preferências extras para a IA priorizar (opcional):",
+        placeholder="Ex: Priorizar vagas sênior, setor de energia, sustentabilidade ou Python/Power BI"
+    )
+
+    if st.button("🚀 Buscar e Ranquear Vagas Agora", type="primary", use_container_width=True):
+        if not api_key:
+            st.error("Informe sua chave da API do Gemini na barra lateral.")
+        elif not perfil_mestre.strip():
+            st.error("Carregue seu Perfil Mestre na barra lateral.")
+        else:
+            lista_cargos = [c.strip() for c in cargos_input.split(",") if c.strip()]
+            with st.spinner("Buscando vagas na web e avaliando aderência com IA..."):
+                try:
+                    brutas = buscar_vagas_web(lista_cargos, modelo_trabalho=modelo_trabalho)
+                    ranqueadas = ranquear_vagas_com_gemini(api_key, perfil_mestre, brutas, preferencias_extras)
+                    st.session_state.vagas_encontradas = ranqueadas
+                except Exception as e:
+                    st.error(f"Erro na busca: {e}")
+
+    if st.session_state.vagas_encontradas is not None:
+        vagas = st.session_state.vagas_encontradas
+        if len(vagas) == 0:
+            st.warning("Nenhuma vaga encontrada com esses termos exatos agora. Tente termos mais amplos ou mude a modalidade para 'Todos'.")
+        else:
+            st.success(f"✅ {len(vagas)} vagas aderentes encontradas e ranqueadas!")
+            for v in vagas:
+                score_v = v.get("score", 0)
+                cor_badge = "🟢" if score_v > 75 else ("🟡" if score_v >= 55 else "⚪")
+                with st.container(border=True):
+                    c1, c2 = st.columns([4, 1])
+                    with c1:
+                        st.markdown(f"### {cor_badge} {v.get('cargo', 'Vaga')} — *{v.get('empresa', '')}*")
+                        st.write(v.get("motivo_match", ""))
+                        st.caption(f"Publicado: {v.get('data_publicacao', 'Recente')}")
+                    with c2:
+                        st.metric("Aderência", f"{score_v}%")
+                        if v.get("link"):
+                            st.link_button("🔗 Abrir Vaga", v["link"], use_container_width=True)
