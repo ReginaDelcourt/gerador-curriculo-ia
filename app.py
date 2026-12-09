@@ -17,20 +17,58 @@ st.set_page_config(page_title="Gerador de Currículo IA", page_icon="📄", layo
 st.title("📄 Gerador de Currículo Personalizado com IA")
 st.markdown("Cole a descrição da vaga abaixo para avaliar sua **aderência**, gerar o currículo em **PDF** e criar textos de candidatura.")
 
-api_key = os.environ.get("GEMINI_API_KEY")
+def carregar_perfil_local():
+    for caminho in ["perfil_mestre.md", "perfil_mestre_exemplo.md"]:
+        if os.path.exists(caminho):
+            with open(caminho, "r", encoding="utf-8") as file:
+                return file.read(), caminho
+    return "", None
 
-if not api_key:
-    st.warning("⚠️ Chave `GEMINI_API_KEY` não encontrada nas variáveis de ambiente.")
-    api_key = st.text_input("Cole sua chave da API do Google AI Studio aqui:", type="password")
+# --- BARRA LATERAL: CONFIGURAÇÃO DO USUÁRIO ---
+with st.sidebar:
+    st.header("⚙️ Configuração")
+    
+    # Verifica se existe senha de admin configurada nos Secrets do Streamlit Cloud
+    senha_admin_secret = st.secrets.get("ADMIN_PASSWORD", "") if hasattr(st, "secrets") else ""
+    senha_digitada = ""
+    
+    if senha_admin_secret:
+        senha_digitada = st.text_input("🔐 Modo Proprietário (opcional):", type="password", placeholder="Senha pessoal...")
 
-def carregar_perfil():
-    try:
-        with open("perfil_mestre.md", "r", encoding="utf-8") as file:
-            return file.read()
-    except FileNotFoundError:
-        return None
+    # Se digitou a senha certa no Streamlit Cloud OU está no Codespaces local
+    modo_proprietario = (senha_admin_secret and senha_digitada == senha_admin_secret)
+    chave_ambiente = os.environ.get("GEMINI_API_KEY", "")
 
-perfil_mestre = carregar_perfil()
+    if modo_proprietario:
+        st.success("✅ Modo Proprietário ativado! Usando sua chave e perfil salvos nos Secrets.")
+        api_key = st.secrets.get("GEMINI_API_KEY", "")
+        texto_padrao = st.secrets.get("PERFIL_MESTRE", "")
+    elif chave_ambiente:
+        st.success("🔑 Chave API e perfil carregados do Codespaces local.")
+        api_key = chave_ambiente
+        texto_padrao, _ = carregar_perfil_local()
+    else:
+        api_key = st.text_input(
+            "Sua chave da API do Google Gemini:",
+            type="password",
+            placeholder="Cole sua GEMINI_API_KEY aqui..."
+        )
+        st.caption("Crie sua chave gratuita no [Google AI Studio](https://google.com).")
+        texto_padrao, _ = carregar_perfil_local()
+
+    st.divider()
+    st.subheader("👤 Perfil Base")
+    
+    arquivo_upload = st.file_uploader("Enviar perfil (.md ou .txt):", type=["md", "txt"])
+    if arquivo_upload is not None:
+        texto_padrao = arquivo_upload.read().decode("utf-8")
+
+    perfil_mestre = st.text_area(
+        "Conteúdo do Perfil Mestre:",
+        value=texto_padrao,
+        height=280
+    )
+
 
 # Inicializa estados da sessão
 for chave, valor_padrao in {
