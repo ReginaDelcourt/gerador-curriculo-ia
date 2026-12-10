@@ -207,7 +207,7 @@ def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
     VAGA ALVO:
     {vaga}
     """
-        resultado, modelo_usado = executar_gemini(client, prompt, formato_json=True, temperatura=0.0, rapido=False)
+    resultado, modelo_usado = executar_gemini(client, prompt, formato_json=True, temperatura=0.0, rapido=False)
     
     # Trava determinística em Python contra transferência dos 15 anos para Engenharia/Arquitetura de Dados
     curriculo = resultado.get("curriculo", {})
