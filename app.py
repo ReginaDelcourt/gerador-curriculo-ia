@@ -131,39 +131,48 @@ def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=F
 
 def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
     prompt = f"""
-    Você é um especialista sênior em recrutamento técnico e sistemas ATS.
-    Realize DUAS tarefas em uma única resposta JSON usando EXCLUSIVAMENTE os dados do PERFIL MESTRE:
+    Você é um auditor técnico rigoroso de currículos e sistemas ATS.
+    Sua prioridade absoluta é a VERACIDADE FACTUAL. Inventar ou exagerar qualquer dado invalida a resposta.
 
-    TAREFA 1 (Triagem de Aderência):
-    Avalie o índice de aderência (0 a 100) entre o PERFIL MESTRE e a VAGA ALVO (Requisitos/Stack 50%, Experiência/Projetos 30%, Negócio/Senioridade 20%).
+    PASSO 1 — EXTRAÇÃO FACTUAL (antes de escrever qualquer texto):
+    Leia o PERFIL MESTRE e identifique:
+    - Tempo total de carreira e em quais áreas exatas ele foi construído (ex: gestão de projetos, engenharia ambiental, pesquisa).
+    - Tempo real e experiências concretas especificamente em Dados / Analytics / IA.
+    - Quais requisitos da VAGA ALVO NÃO existem no PERFIL MESTRE (ex: IT/OT, SAP, etc.).
 
-    TAREFA 2 (Currículo Personalizado):
-    Crie o currículo otimizado para a VAGA ALVO no idioma {idioma}, sem inventar dados.
+    PASSO 2 — TRIAGEM DE ADERÊNCIA (0 a 100):
+    Calcule o score real sem inflar notas (Requisitos/Stack 50%, Experiência/Projetos 30%, Negócio/Senioridade 20%).
 
-    REGRAS RÍGIDAS:
-    1. NÃO INVENTE experiências, empresas, datas, ferramentas ou métricas que não estejam no PERFIL MESTRE.
-    2. NÃO OMITA experiências profissionais intermediárias para evitar lacunas cronológicas: mantenha todas as experiências relevantes e intermediárias em ordem cronológica reversa. Para experiências muito aderentes à vaga, inclua 3 a 4 destaques detalhados; para experiências intermediárias menos aderentes, inclua apenas 1 destaque resumido de 1 linha. Estágios antigos podem ser omitidos.
-    3. Incorpore palavras-chave da vaga naturalmente no resumo e nos tópicos.
-    4. Escreva todo o conteúdo no idioma: {idioma}.
+    PASSO 3 — CURRÍCULO PERSONALIZADO ({idioma}):
+    Regras inegociáveis:
+    1. PROIBIDO dizer "mais de 15 anos de experiência em dados / engenharia de dados / arquitetura de soluções / integração de sistemas". Se mencionar os 15 anos, deixe explícito que são em **gestão de projetos, engenharia e sustentabilidade**, enquanto a atuação em **Ciência/Engenharia de Dados e Analytics** é a etapa mais recente da carreira.
+    2. PROIBIDO mencionar termos da vaga que NÃO estão no PERFIL MESTRE (ex: nunca escreva "IT/OT", "arquitetura de plataforma" ou ferramentas ausentes do perfil).
+    3. Use apenas verbos, tecnologias e resultados comprovados no PERFIL MESTRE.
+    4. Mantenha todas as experiências profissionais relevantes e intermediárias em ordem cronológica reversa (3-4 tópicos para as aderentes; 1 tópico de 1 linha para as intermediárias menos aderentes).
 
-    Retorne APENAS um objeto JSON válido com esta estrutura exata:
+    Retorne APENAS um JSON válido com esta estrutura exata:
     {{
+      "auditoria_factual": {{
+        "anos_carreira_geral_area": "Ex: +15 anos em gestão de projetos, engenharia ambiental e sustentabilidade",
+        "experiencia_real_dados": "Resumo fiel do tempo e atuação real em dados",
+        "termos_da_vaga_proibidos_no_cv": ["Lista de termos pedidos na vaga que o candidato NÃO tem"]
+      }},
       "analise": {{
-        "score": 85,
-        "justificativa": "Resumo direto de 2 linhas explicando a nota.",
-        "pontos_fortes": ["Ponto forte 1", "Ponto forte 2"],
-        "lacunas": ["Lacuna 1", "Lacuna 2"]
+        "score": 72,
+        "justificativa": "Resumo honesto de 2 linhas.",
+        "pontos_fortes": ["Ponto forte real 1", "Ponto forte real 2"],
+        "lacunas": ["Lacuna real 1", "Lacuna real 2"]
       }},
       "curriculo": {{
         "cabecalho": {{
           "nome": "Nome Completo",
-          "titulo_alvo": "Cargo Alvo alinhado à vaga",
+          "titulo_alvo": "Título fiel ao perfil real",
           "contato": "Cidade, Estado | Telefone | E-mail",
           "links": "LinkedIn | GitHub/Portfólio"
         }},
-        "resumo": "Parágrafo objetivo de 3 a 4 linhas focado na vaga.",
+        "resumo": "Parágrafo de 3 a 4 linhas 100% fiel aos fatos auditados no Passo 1.",
         "habilidades": [
-          {{"categoria": "Ex: Dados & BI", "itens": "Python, SQL, Power BI, Databricks"}}
+          {{"categoria": "Categoria", "itens": "Ferramentas reais do perfil"}}
         ],
         "experiencias": [
           {{
@@ -171,21 +180,21 @@ def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
             "empresa": "Nome da Empresa",
             "periodo": "MM/AAAA - MM/AAAA",
             "destaques": [
-              "Verbo de ação + tarefa realizada + resultado/ferramenta."
+              "Verbo de ação + tarefa real + resultado/ferramenta."
             ]
           }}
         ],
         "projetos": [
           {{
-            "nome": "Nome do Projeto (Stack)",
-            "descricao": "Resumo de 1 a 2 linhas do problema resolvido e resultado."
+            "nome": "Nome do Projeto",
+            "descricao": "Resumo fiel do projeto."
           }}
         ],
         "formacao": [
           "Curso - Instituição (Ano)"
         ],
         "certificacoes": [
-          "Nome do Curso/Certificação - Instituição (Ano)"
+          "Certificação - Instituição (Ano)"
         ]
       }}
     }}
@@ -198,7 +207,27 @@ def analisar_e_gerar_tudo(client, perfil, vaga, idioma):
     VAGA ALVO:
     {vaga}
     """
-    return executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=False)
+        resultado, modelo_usado = executar_gemini(client, prompt, formato_json=True, temperatura=0.0, rapido=False)
+    
+    # Trava determinística em Python contra transferência dos 15 anos para Engenharia/Arquitetura de Dados
+    curriculo = resultado.get("curriculo", {})
+    resumo_gerado = curriculo.get("resumo", "")
+    padroes_proibidos = [
+        "15 anos de experiência em engenharia",
+        "15 anos de experiência em arquitetura",
+        "15 anos de experiência em dados",
+        "15 anos de experiência na engenharia",
+    ]
+    for padrao in padroes_proibidos:
+        if padrao in resumo_gerado.lower():
+            resumo_gerado = resumo_gerado.replace(
+                "15 anos de experiência",
+                "15 anos de experiência em gestão de projetos, engenharia e análise operacional, com atuação recente em"
+            )
+    curriculo["resumo"] = resumo_gerado
+    return resultado, modelo_usado
+
+    return executar_gemini(client, prompt, formato_json=True, temperatura=0.0, rapido=False)
 
 def gerar_mensagem_recrutador(client, perfil, vaga, idioma):
     prompt = f"""
@@ -231,8 +260,9 @@ def gerar_sobre_voce(client, perfil, vaga, idioma):
     - Idioma: {idioma}.
     - LIMITE MÁXIMO ABSOLUTO: 1400 caracteres (com espaços). Nunca ultrapasse 1500 caracteres.
     - Escreva em primeira pessoa ("Eu..."), de forma envolvente, clara e profissional.
-    - Conecte sua trajetória, evolução para dados e projetos práticos diretamente aos requisitos da VAGA ALVO, sem inventar informações que não estejam no PERFIL MESTRE.
+    - VERACIDADE ESTRITA: Não transfira os anos totais de carreira para a área de dados/tecnologia e nunca mencione tecnologias, sistemas (como IT/OT) ou domínios da VAGA ALVO que não estejam comprovados no PERFIL MESTRE. Valorize a trajetória real e a transição/evolução para dados.
     - Retorne apenas o texto pronto para colar no formulário, sem títulos ou comentários extras.
+
 
     ---
     PERFIL MESTRE:

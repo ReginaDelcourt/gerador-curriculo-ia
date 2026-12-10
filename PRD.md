@@ -43,7 +43,7 @@ Uma aplicação web centralizada em **Python + Streamlit + Google Gemini API** q
 * **RF03 — Trava Inteligente de Decisão (`> 75%`):**
   * **Se `score > 75%`:** O currículo personalizado e o botão de download em PDF são exibidos automaticamente.
   * **Se `score <= 75%`:** O sistema exibe o diagnóstico (justificativa, pontos fortes e lacunas) e exige confirmação explícita do usuário (*"Sim, gerar mesmo assim"* ou *"Não gerar"*) antes de gerar o documento.
-* **RF04 — Fidelidade Factual (Regra Anti-Alucinação):** A IA está estritamente proibida de inventar empresas, datas, cargos, certificações, experiências, projetos, stacks, ferramentas ou métricas ausentes no `perfil_mestre.md`.
+* **RF04 — Fidelidade Factual e Anti-Extrapolação:** A IA está estritamente proibida de inventar experiências ou transferir o tempo total de carreira para especialidades recentes (ex: atribuir 15 anos de gestão de projetos a arquitetura de dados), bem como de incorporar requisitos da vaga ausentes no perfil_mestre.md.
 * **RF05 — Continuidade Cronológica:** Experiências profissionais intermediárias não devem ser omitidas para evitar lacunas temporais (recebem 1 linha resumida quando pouco aderentes e 3–4 destaques detalhados quando altamente aderentes).
 * **RF06 — Exportação PDF Otimizada para ATS (`gerador_pdf.py`):**
   * Layout linear de coluna única (sem tabelas complexas ou caixas gráficas que quebrem leitores ATS).
