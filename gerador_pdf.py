@@ -14,6 +14,10 @@ def limpar_texto(texto):
     return texto.encode("latin-1", "replace").decode("latin-1")
 
 class CurriculoPDF(FPDF):
+    def __init__(self, idioma="Português", *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.idioma = idioma
+
     def header(self):
         pass
 
@@ -21,7 +25,9 @@ class CurriculoPDF(FPDF):
         self.set_y(-12)
         self.set_font("Helvetica", "I", 8)
         self.set_text_color(130, 130, 130)
-        self.cell(0, 8, f"Pagina {self.page_no()}", align="R")
+        label_pag = "Page" if self.idioma == "Inglês" else "Pagina"
+        self.cell(0, 8, f"{label_pag} {self.page_no()}", align="R")
+
 
 def escrever_bloco(pdf, texto, altura=4.8, estilo="", tamanho=9.5, cor=(40, 40, 40)):
     pdf.set_x(pdf.l_margin)
@@ -43,7 +49,7 @@ def adicionar_secao(pdf, titulo):
     pdf.ln(2)
 
 def criar_pdf_curriculo(dados, idioma="Português"):
-    pdf = CurriculoPDF(orientation="P", unit="mm", format="A4")
+    pdf = CurriculoPDF(idioma=idioma, orientation="P", unit="mm", format="A4")
     pdf.set_margins(left=14, top=14, right=14)
     pdf.set_auto_page_break(auto=True, margin=14)
     pdf.add_page()
