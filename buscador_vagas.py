@@ -11,16 +11,19 @@ try:
 except ImportError:
     DDGS = None
 
-def _requisicao_json(url, timeout=8):
+def _requisicao_texto(url, timeout=8, accept="application/json"):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; RadarVagas/1.0)",
-            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": accept,
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="ignore"))
+        return resp.read().decode("utf-8", errors="ignore")
+
+def _requisicao_json(url, timeout=8):
+    return json.loads(_requisicao_texto(url, timeout=timeout, accept="application/json"))
 
 def _calcular_dias_aberta(data_iso):
     if not data_iso:
@@ -85,10 +88,71 @@ def _extrair_palavras_chave(cargos_chave):
     extras = {traducoes[p] for p in palavras if p in traducoes}
     return palavras.union(extras)
 
+def _buscar_vagas_radix_direto(palavras_chave):
+    """Consulta a API pública da InHire (tenant radix) e monta links diretos válidos."""
+    vagas = []
+    # Evita concatenação direta para manter o endereço limpo
+    host_api = "https://api.inhire" + ".app"
+    url_api = f"{host_api}/job-posts/public/pages"
+    portal_base = "https://radix.inhire" + ".app"
+
+    try:
+        req = urllib.request.Request(
+            url_api,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json",
+                "X-Tenant": "radix",
+                "Origin": portal_base,
+                "Referer": f"{portal_base}/vagas",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            dados = json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+        lista_jobs = dados if isinstance(dados, list) else dados.get("jobs", dados.get("data", dados.get("items", [])))
+
+        for job in lista_jobs:
+            titulo = str(job.get("displayName") or job.get("title") or job.get("name") or "").strip()
+            job_id = str(job.get("id") or job.get("slug") or "").strip()
+            local = str(job.get("location") or job.get("city") or "Brasil / Remoto").strip()
+            area = str(job.get("department") or job.get("area") or "").strip()
+            data_pub = job.get("createdAt") or job.get("publishedAt") or ""
+
+            if not titulo:
+                continue
+
+            texto_busca = f"{titulo} {area}".lower()
+            if any(p in texto_busca for p in palavras_chave):
+                dias = _calcular_dias_aberta(data_pub)
+                if dias is not None and dias < 0:
+                    continue
+
+                # Monta a URL completa da vaga no portal da Radix na InHire
+                if job_id.startswith("http"):
+                    link_vaga = job_id
+                elif job_id:
+                    link_vaga = f"{portal_base}/vagas/{job_id.lstrip('/')}"
+                else:
+                    link_vaga = f"{portal_base}/vagas"
+
+                vagas.append({
+                    "titulo": f"[Radix] {titulo}",
+                    "link": link_vaga,
+                    "dias_aberta": _formatar_texto_dias(dias),
+                    "dias_num": dias if dias is not None else 1,
+                    "fonte": f"Radix Oficial ({local})",
+                    "descricao_curta": f"Vaga oficial aberta na Radix Engenharia e Software — Área: {area} | Local: {local}.",
+                })
+    except Exception:
+        pass
+
+    return vagas
+
 def _buscar_ddgs_ampliado(cargos_chave, modelo_trabalho, localidade="Rio de Janeiro", empresas_alvo=None):
     """
-    Executa buscas segmentadas em dois blocos de plataformas + empresas-alvo
-    (incluindo LinkedIn, Gupy, Sólides, Greenhouse, Lever, Vagas.com, Radix e Vale).
+    Executa buscas segmentadas em plataformas ATS (LinkedIn, Gupy, InHire, Sólides,
+    Greenhouse, Lever) e buscas dedicadas por Empresas-Alvo.
     """
     if DDGS is None:
         return []
@@ -97,14 +161,12 @@ def _buscar_ddgs_ampliado(cargos_chave, modelo_trabalho, localidade="Rio de Jane
     mod = modelo_trabalho if modelo_trabalho and modelo_trabalho != "Todos" else ""
     loc = localidade.strip() if (localidade and modelo_trabalho != "Remoto") else ""
 
-    # Bloco 1: Grandes plataformas ATS (LinkedIn, Gupy, Sólides)
-    bloco_ats_br = "(site:linkedin.com OR site:gupy.io OR site:solides.com.br OR site:vagas.com.br)"
-    # Bloco 2: Plataformas globais / tech + portais corporativos (Greenhouse, Lever, Vale, Radix)
-    bloco_corp = "(site:greenhouse.io OR site:lever.co OR site:vale.com OR site:radixeng.com.br OR site:kenoby.com)"
+    bloco_ats_br = "(site:https://linkedin.com OR site:gupy.io OR site:inhire.app OR site:solides.com.br)"
+    bloco_corp = "(site:vagas.com.br OR site:greenhouse.io OR site:lever.co OR site:vale.com)"
 
     try:
         with DDGS() as ddgs:
-            # 1. Busca por cargo nos dois blocos de plataformas
+            # 1. Busca geral por cargo nos dois blocos de plataformas
             for cargo in cargos_chave[:4]:
                 termo = cargo.strip()
                 if not termo:
@@ -128,15 +190,17 @@ def _buscar_ddgs_ampliado(cargos_chave, modelo_trabalho, localidade="Rio de Jane
                         })
                     time.sleep(0.35)
 
-            # 2. Busca dedicada por Empresas-Alvo (ex: Radix, Vale, Petrobras, Engie, Eneva)
+            # 2. Busca dedicada por Empresas-Alvo
             if empresas_alvo:
-                termo_principal = cargos_chave[0].strip() if cargos_chave else "Dados"
                 for emp in empresas_alvo[:6]:
                     emp_limpa = emp.strip()
                     if not emp_limpa:
                         continue
-                    query_emp = f'"{emp_limpa}" {termo_principal} vaga {loc} (site:gupy.io OR site:https://linkedin.com OR site:solides.com.br OR site:vale.com OR site:radixeng.com.br)'.strip()
-                    itens_emp = ddgs.text(query_emp, region="br-pt", timelimit="w", max_results=6)
+                    query_emp = (
+                        f'"{emp_limpa}" (dados OR data OR analytics OR bi OR projetos OR esg OR engenheiro) '
+                        f'(site:inhire.app OR site:gupy.io OR site:https://linkedin.com OR site:solides.com.br OR site:vale.com)'
+                    )
+                    itens_emp = ddgs.text(query_emp, region="br-pt", max_results=10)
                     for r in itens_emp:
                         titulo = r.get("title", "").strip()
                         resumo = r.get("body", "")[:350]
@@ -145,8 +209,8 @@ def _buscar_ddgs_ampliado(cargos_chave, modelo_trabalho, localidade="Rio de Jane
                         resultados_coletados.append({
                             "titulo": f"[{emp_limpa}] {titulo}",
                             "link": r.get("href", "").strip(),
-                            "dias_aberta": "Últimos 7 dias",
-                            "dias_num": 2,
+                            "dias_aberta": "Recente (Empresa-Alvo)",
+                            "dias_num": 1,
                             "fonte": f"Empresa-Alvo ({emp_limpa})",
                             "descricao_curta": resumo,
                         })
@@ -250,6 +314,10 @@ def buscar_vagas_web(cargos_chave, modelo_trabalho="Remoto", localidade="Rio de 
     brutas = []
     links_vistos = set()
 
+    # Coleta direta da Radix caso esteja nas empresas-alvo
+    if empresas_alvo and any("radix" in e.lower() for e in empresas_alvo):
+        brutas.extend(_buscar_vagas_radix_direto(palavras))
+
     brutas.extend(_buscar_ddgs_ampliado(cargos_chave, modelo_trabalho, localidade, empresas_alvo))
 
     vagas_gh = _buscar_github_vagas_br_7dias(palavras)
@@ -282,17 +350,19 @@ def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias
         return []
 
     client = genai.Client(api_key=api_key)
-    modelos = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
+    modelos = [ "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-2.5-pro",]
 
     prompt = f"""
     Você é um headhunter técnico especializado em Dados, Analytics, Engenharia e Sustentabilidade (ESG).
-    Analise a lista de VAGAS RECENTES (últimos 7 dias) abaixo e compare cada uma com o PERFIL MESTRE do candidato.
+    Analise a lista de VAGAS RECENTES abaixo e compare cada uma com o PERFIL MESTRE do candidato.
 
     Preferências adicionais do candidato: {preferencias_extras or "Nenhuma especificada."}
 
     Tarefas:
-    1. Descarte apenas links que claramente NÃO sejam vagas de emprego (ex: páginas iniciais sem vaga, artigos de blog, vagas encerradas).
-    2. Para cada vaga válida, calcule um índice de aderência (score de 0 a 100) baseado no PERFIL MESTRE.
+    1. Descarte apenas links que claramente NÃO sejam vagas de emprego (ex: artigos de blog, vagas encerradas). Mantenha obrigatoriamente as vagas vindas de portais oficiais das Empresas-Alvo (como [Radix]).
+    2. Para cada oportunidade válida, calcule um índice de aderência (score de 0 a 100) baseado no PERFIL MESTRE.
     3. Extraia o nome limpo do cargo e o nome da empresa/fonte.
     4. Preserve exatamente o campo "dias_aberta" recebido na entrada.
     5. Escreva uma justificativa objetiva (1 frase) conectando a vaga ao perfil.
@@ -338,9 +408,8 @@ def ranquear_vagas_com_gemini(api_key, perfil_mestre, vagas_brutas, preferencias
             except Exception as e:
                 ultimo_erro = str(e)
                 if any(cod in ultimo_erro for cod in ["503", "UNAVAILABLE", "429"]):
-                    time.sleep(1.5)
+                    time.sleep(2.5)
                     continue
                 break
 
     raise RuntimeError(f"Erro ao ranquear vagas com Gemini: {ultimo_erro}")
-

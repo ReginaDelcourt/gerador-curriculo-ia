@@ -98,11 +98,10 @@ for chave, valor_padrao in {
 
 # Função genérica de chamada com retry e fallback entre modelos
 def executar_gemini(client, prompt, formato_json=True, temperatura=0.2, rapido=False):
-    if rapido:
-        modelos_disponiveis = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
-    else:
-        modelos_disponiveis = ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
-    
+    modelos_disponiveis = ["gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-2.5-pro",]
+       
     config_params = {"temperature": temperatura}
     if formato_json:
         config_params["response_mime_type"] = "application/json"
