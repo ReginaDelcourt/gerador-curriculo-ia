@@ -417,8 +417,8 @@ with aba_curriculo:
 # ABA 2: RADAR INTELIGENTE DE VAGAS
 # ==============================================================================
 with aba_radar:
-    st.subheader("🔎 Radar Inteligente de Vagas")
-    st.markdown("Busca vagas recentes em plataformas como **Gupy, LinkedIn, Greenhouse e Vagas.com** e ranqueia automaticamente pelo seu Perfil Mestre.")
+    st.subheader("🔎 Radar Inteligente de Vagas (Últimos 7 Dias)")
+    st.markdown("Busca vagas recentes em plataformas como **LinkedIn, Gupy, Sólides, Greenhouse, Vagas.com** e portais corporativos (**Radix, Vale**, etc.), ranqueando automaticamente pelo seu Perfil Mestre.")
 
     col_f1, col_f2, col_f3 = st.columns([2, 1, 1])
     with col_f1:
@@ -434,6 +434,11 @@ with aba_radar:
             value="Rio de Janeiro"
         )
 
+    empresas_input = st.text_input(
+        "Empresas-Alvo para busca dedicada (separadas por vírgula):",
+        value="Radix, Vale, Petrobras, Engie, Eneva"
+    )
+
     preferencias_extras = st.text_input(
         "Filtros ou preferências extras para a IA priorizar (opcional):",
         placeholder="Ex: Priorizar vagas sênior, setor de energia, sustentabilidade ou Python/Power BI"
@@ -446,9 +451,15 @@ with aba_radar:
             st.error("Carregue seu Perfil Mestre na barra lateral.")
         else:
             lista_cargos = [c.strip() for c in cargos_input.split(",") if c.strip()]
-            with st.spinner("Buscando vagas na web e avaliando aderência com IA..."):
+            lista_empresas = [e.strip() for e in empresas_input.split(",") if e.strip()]
+            with st.spinner("Buscando vagas na web (LinkedIn, Gupy, Sólides, Vale, Radix...) e avaliando aderência..."):
                 try:
-                    brutas = buscar_vagas_web(lista_cargos, modelo_trabalho=modelo_trabalho, localidade=localidade_input)
+                    brutas = buscar_vagas_web(
+                        lista_cargos,
+                        modelo_trabalho=modelo_trabalho,
+                        localidade=localidade_input,
+                        empresas_alvo=lista_empresas
+                    )
                     ranqueadas = ranquear_vagas_com_gemini(api_key, perfil_mestre, brutas, preferencias_extras)
                     st.session_state.vagas_encontradas = ranqueadas
                 except Exception as e:
@@ -457,18 +468,19 @@ with aba_radar:
     if st.session_state.vagas_encontradas is not None:
         vagas = st.session_state.vagas_encontradas
         if len(vagas) == 0:
-            st.warning("Nenhuma vaga encontrada com esses termos exatos agora. Tente termos mais amplos ou mude a modalidade para 'Todos'.")
+            st.warning("Nenhuma vaga aberta nos últimos 7 dias encontrada com esses filtros. Tente mudar a modalidade para 'Todos' ou ampliar os cargos.")
         else:
-            st.success(f"✅ {len(vagas)} vagas aderentes encontradas e ranqueadas!")
+            st.success(f"✅ {len(vagas)} vagas recentes encontradas e ranqueadas!")
             for v in vagas:
                 score_v = v.get("score", 0)
+                dias_aberta = v.get("dias_aberta", "Últimos 7 dias")
                 cor_badge = "🟢" if score_v > 75 else ("🟡" if score_v >= 55 else "⚪")
                 with st.container(border=True):
                     c1, c2 = st.columns([4, 1])
                     with c1:
                         st.markdown(f"### {cor_badge} {v.get('cargo', 'Vaga')} — *{v.get('empresa', '')}*")
                         st.write(v.get("motivo_match", ""))
-                        st.caption(f"Publicado: {v.get('data_publicacao', 'Recente')}")
+                        st.caption(f"🕒 Aberta: **{dias_aberta}**")
                     with c2:
                         st.metric("Aderência", f"{score_v}%")
                         if v.get("link"):
