@@ -88,10 +88,15 @@ def _extrair_palavras_chave(cargos_chave):
     extras = {traducoes[p] for p in palavras if p in traducoes}
     return palavras.union(extras)
 
+def _gerar_slug(texto):
+    import unicodedata
+    texto_norm = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", texto_norm.lower()).strip("-")
+    return slug
+
 def _buscar_vagas_radix_direto(palavras_chave):
-    """Consulta a API pública da InHire (tenant radix) e monta links diretos válidos."""
+    """Consulta a API pública da InHire (tenant radix) e monta a URL completa com ID + slug."""
     vagas = []
-    # Evita concatenação direta para manter o endereço limpo
     host_api = "https://api.inhire" + ".app"
     url_api = f"{host_api}/job-posts/public/pages"
     portal_base = "https://radix.inhire" + ".app"
@@ -114,7 +119,8 @@ def _buscar_vagas_radix_direto(palavras_chave):
 
         for job in lista_jobs:
             titulo = str(job.get("displayName") or job.get("title") or job.get("name") or "").strip()
-            job_id = str(job.get("id") or job.get("slug") or "").strip()
+            job_id = str(job.get("id") or "").strip()
+            slug_api = str(job.get("slug") or _gerar_slug(titulo)).strip()
             local = str(job.get("location") or job.get("city") or "Brasil / Remoto").strip()
             area = str(job.get("department") or job.get("area") or "").strip()
             data_pub = job.get("createdAt") or job.get("publishedAt") or ""
@@ -128,11 +134,11 @@ def _buscar_vagas_radix_direto(palavras_chave):
                 if dias is not None and dias < 0:
                     continue
 
-                # Monta a URL completa da vaga no portal da Radix na InHire
-                if job_id.startswith("http"):
-                    link_vaga = job_id
+                # A InHire exige o formato /vagas/<id>/<slug> para abrir a página da vaga
+                if job_id and slug_api:
+                    link_vaga = f"{portal_base}/vagas/{job_id}/{slug_api}"
                 elif job_id:
-                    link_vaga = f"{portal_base}/vagas/{job_id.lstrip('/')}"
+                    link_vaga = f"{portal_base}/vagas/{job_id}"
                 else:
                     link_vaga = f"{portal_base}/vagas"
 
